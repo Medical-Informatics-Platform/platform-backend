@@ -78,6 +78,22 @@ class AnalysisExecutionServiceContractTest {
         assertThat(response.code()).isEqualTo(461);
     }
 
+    @Test
+    void analysisExecutionErrorReplyKeepsItsMessage() {
+        ExaflowAmqpClient amqp = mock(ExaflowAmqpClient.class);
+        when(amqp.submit(anyString(), anyString(), eq(false), any()))
+                .thenReturn(new ExaflowAmqpClient.ExaflowReply(
+                        462, "Logistic regression could not converge to a stable solution."));
+
+        var response = new AnalysisExecutionService(amqp)
+                .runAnalysis(UUID.randomUUID(), analysisRequest(), new Logger("user", "test"));
+
+        assertThat(response.body()).isEqualTo(Map.of(
+                "data", "Logistic regression could not converge to a stable solution.",
+                "type", "text/plain+error"));
+        assertThat(response.code()).isEqualTo(462);
+    }
+
     private static AnalysisRequestDTO analysisRequest() {
         return new AnalysisRequestDTO("original-request-id",
                 new AnalysisRequestDTO.AnalysisInputDataDTO("dm:1", List.of("ds1"), List.of("validation"),
