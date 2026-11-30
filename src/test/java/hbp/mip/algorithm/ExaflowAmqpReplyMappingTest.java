@@ -35,6 +35,7 @@ class ExaflowAmqpReplyMappingTest {
                 Arguments.of(failed("DataModelUnavailable", "model"), 460, "model"),
                 Arguments.of(failed("DatasetUnavailable", "dataset"), 460, "dataset"),
                 Arguments.of(failed("insufficient_data", "not enough"), 461, "not enough"),
+                Arguments.of(failed("AnalysisExecutionError", "could not converge"), 462, "could not converge"),
                 Arguments.of(failed("SMPCUsageError", "smpc"), 500, "smpc"),
                 Arguments.of(failed("WorkerUnresponsiveError", "unresponsive"), 512, "unresponsive"),
                 Arguments.of(failed("WorkerTaskTimeoutError", "task timeout"), 513, "task timeout"),
