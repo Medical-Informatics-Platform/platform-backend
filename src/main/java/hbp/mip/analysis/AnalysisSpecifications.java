@@ -135,10 +135,7 @@ public class AnalysisSpecifications {
         }
     }
 
-    /**
-     * Every dataset the analysis ran on is allowed for its data model. {@code allowedDatasets} is a JSON object
-     * from data model to the lowercase dataset codes and labels the user may use (ClaimUtils.usableDatasets).
-     */
+    /** Every dataset the analysis ran on is in {@code allowedDatasets}, a JSON array of lowercase codes. */
     public static class DatasetsReadable implements Specification<AnalysisDAO> {
 
         private final String allowedDatasets;
@@ -149,9 +146,8 @@ public class AnalysisSpecifications {
 
         public Predicate toPredicate(@NonNull Root<AnalysisDAO> root, @NonNull CriteriaQuery<?> criteriaQuery,
                 @NonNull CriteriaBuilder cb) {
-            // Defined in V7__AnalysisDatasetsReadableByDataModel.sql. The V6 analysis_datasets_readable
-            // stays for instances that have not upgraded; a later migration drops it.
-            return cb.isTrue(cb.function("analysis_datasets_readable_by_data_model", Boolean.class,
+            // Defined in V6__AnalysisStudyTerminology.sql.
+            return cb.isTrue(cb.function("analysis_datasets_readable", Boolean.class,
                     root.get("analysisRequest"), cb.literal(allowedDatasets)));
         }
     }

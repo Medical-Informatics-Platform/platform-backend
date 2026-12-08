@@ -71,8 +71,6 @@ authentication:
   all_datasets_allowed_claim: research_dataset_all
   all_analyses_allowed_claim: research_experiment_all
   dataset_claim_prefix: research_dataset_
-  # How long the dataset code→label catalog (Exaflow CDE metadata) backs authorization checks.
-  dataset_labels_cache_ttl: ${DATASET_LABELS_CACHE_TTL:60s}
   # Public Keycloak client (device flow) for `mip login` on users' own computers; empty = not offered.
   cli_client_id: ${KEYCLOAK_CLI_CLIENT_ID:}
   # When set, Bearer tokens must also name this in aud; set it once every client's tokens do.

@@ -16,28 +16,22 @@ class DataModelServiceDatasetVariablesTest {
     private static final Type DATASETS_VARIABLES_TYPE =
             new TypeToken<Map<String, Map<String, List<String>>>>() {}.getType();
 
-    /** Exaflow keys /datasets_variables by dataset label; the backend contract is the code. */
-    private static final List<DataModelDTO.EnumerationDTO> DATASETS = List.of(
-            new DataModelDTO.EnumerationDTO("12", "edsd"),
-            new DataModelDTO.EnumerationDTO("13", "ppmi"),
-            new DataModelDTO.EnumerationDTO("14", "desd"));
-
     private static DataModelDTO dataModel(String code, String version) {
         return new DataModelDTO(code, version, code, false, List.of(), List.of(), List.of(), null);
     }
 
     @Test
-    void passesThroughRealVariableListsFromExaflowKeyedByCode() {
+    void passesThroughRealVariableListsFromExaflow() {
         Map<String, Map<String, List<String>>> exaflow = JsonConverters.convertJsonStringToObject(
                 "{\"dementia:0.1\":{\"edsd\":[\"dataset\",\"age\",\"gender\"],\"ppmi\":[\"dataset\",\"age\"]}}",
                 DATASETS_VARIABLES_TYPE);
 
         Map<String, List<String>> result =
-                DataModelService.selectDatasetVariables(exaflow, dataModel("dementia", "0.1"), DATASETS);
+                DataModelService.selectDatasetVariables(exaflow, dataModel("dementia", "0.1"));
 
         assertThat(result).containsOnly(
-                Map.entry("12", List.of("dataset", "age", "gender")),
-                Map.entry("13", List.of("dataset", "age")));
+                Map.entry("edsd", List.of("dataset", "age", "gender")),
+                Map.entry("ppmi", List.of("dataset", "age")));
     }
 
     @Test
@@ -47,10 +41,10 @@ class DataModelServiceDatasetVariablesTest {
                 DATASETS_VARIABLES_TYPE);
 
         Map<String, List<String>> result =
-                DataModelService.selectDatasetVariables(exaflow, dataModel("dementia", "0.1"), DATASETS);
+                DataModelService.selectDatasetVariables(exaflow, dataModel("dementia", "0.1"));
 
-        assertThat(result).containsOnlyKeys("12");
-        assertThat(result.get("12")).containsExactly("dataset", "age");
+        assertThat(result).containsOnlyKeys("edsd");
+        assertThat(result.get("edsd")).containsExactly("dataset", "age");
     }
 
     @Test
@@ -75,10 +69,10 @@ class DataModelServiceDatasetVariablesTest {
                 DATASETS_VARIABLES_TYPE);
 
         Map<String, List<String>> result =
-                DataModelService.selectDatasetVariables(exaflow, dataModel("dementia", "0.1"), DATASETS);
+                DataModelService.selectDatasetVariables(exaflow, dataModel("dementia", "0.1"));
 
-        assertThat(result).containsOnlyKeys("12");
-        assertThat(result.get("12")).containsExactly("age", "dataset");
+        assertThat(result).containsOnlyKeys("edsd");
+        assertThat(result.get("edsd")).containsExactly("age", "dataset");
     }
 
     @Test
@@ -86,7 +80,7 @@ class DataModelServiceDatasetVariablesTest {
         Map<String, Map<String, List<String>>> exaflow =
                 Map.of("dementia:0.1", Map.of("edsd", List.of(), "ppmi", List.of()));
 
-        assertThat(DataModelService.selectDatasetVariables(exaflow, dataModel("dementia", "0.1"), DATASETS)).isEmpty();
+        assertThat(DataModelService.selectDatasetVariables(exaflow, dataModel("dementia", "0.1"))).isEmpty();
     }
 
     @Test
@@ -94,8 +88,8 @@ class DataModelServiceDatasetVariablesTest {
         Map<String, Map<String, List<String>>> exaflow =
                 Map.of("tbi:0.1", Map.of("dummy_tbi", List.of("dataset")));
 
-        assertThat(DataModelService.selectDatasetVariables(exaflow, dataModel("dementia", "0.1"), DATASETS)).isEmpty();
-        assertThat(DataModelService.selectDatasetVariables(null, dataModel("dementia", "0.1"), DATASETS)).isEmpty();
+        assertThat(DataModelService.selectDatasetVariables(exaflow, dataModel("dementia", "0.1"))).isEmpty();
+        assertThat(DataModelService.selectDatasetVariables(null, dataModel("dementia", "0.1"))).isEmpty();
         assertThat(DataModelService.keepKnownDatasetVariables(null)).isEmpty();
     }
 
@@ -104,8 +98,8 @@ class DataModelServiceDatasetVariablesTest {
         Map<String, Map<String, List<String>>> exaflow =
                 Map.of("dementia", Map.of("edsd", List.of("dataset", "age")));
 
-        assertThat(DataModelService.selectDatasetVariables(exaflow, dataModel("dementia", "0.1"), DATASETS))
-                .containsOnly(Map.entry("12", List.of("dataset", "age")));
+        assertThat(DataModelService.selectDatasetVariables(exaflow, dataModel("dementia", "0.1")))
+                .containsOnly(Map.entry("edsd", List.of("dataset", "age")));
     }
 
     @Test
@@ -114,7 +108,7 @@ class DataModelServiceDatasetVariablesTest {
         exaflow.put("dementia:0.1", Map.of("edsd", List.of("dataset", "age")));
         exaflow.put("dementia", Map.of("edsd", List.of("dataset")));
 
-        assertThat(DataModelService.selectDatasetVariables(exaflow, dataModel("dementia", "0.1"), DATASETS))
-                .containsOnly(Map.entry("12", List.of("dataset", "age")));
+        assertThat(DataModelService.selectDatasetVariables(exaflow, dataModel("dementia", "0.1")))
+                .containsOnly(Map.entry("edsd", List.of("dataset", "age")));
     }
 }
