@@ -308,6 +308,24 @@ class ClaimUtilsDatasetLabelAccessTest {
     }
 
     @Test
+    void blankExcludedLabelStillDeniesAFoldedSiblingRole() {
+        // U+2003 EM SPACE: blank per String.isBlank (excluded from the indexed label set) but not
+        // matched by the ASCII-only \s of normalizeRole, so it survives into the role string.
+        DataModelDTO model = new DataModelDTO("dementia", "0.1", "Dementia", false, List.of(), List.of(),
+                List.of(new DataModelDTO.EnumerationDTO("12", "\u2003"),
+                        new DataModelDTO.EnumerationDTO("13", "\u2003+")),
+                Map.of());
+
+        // The folded sibling shares the role of the blank-excluded label, so it must deny exactly
+        // as the pre-index scan did — and the sibling itself stays grantable.
+        List<DataModelDTO> filtered = claimUtils.getAuthorizedDataModels(logger,
+                withRoles("research_dataset_\u2003"), List.of(model));
+
+        assertThat(filtered).singleElement().satisfies(m ->
+                assertThat(m.datasets()).extracting(DataModelDTO.EnumerationDTO::code).containsExactly("13"));
+    }
+
+    @Test
     void collidingLabelsAcrossDataModelsGrantNoRole() {
         DatasetLabels labels = new DatasetLabels(Map.of(
                 "dm:1", Map.of("1", "Site+A"),

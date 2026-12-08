@@ -96,7 +96,10 @@ public class ClaimUtils {
             return false;
         }
         Set<String> folding = rolesByNormalized.get(normalizedRole);
-        if (folding != null && folding.size() > 1) {
+        // A bucket WITHOUT the label means the label itself was excluded from the indexed set — blank
+        // per String.isBlank yet surviving normalization, e.g. a U+2003 EM SPACE label — so a sibling
+        // folding to the same role must still deny it, exactly as the pre-index scan did.
+        if (folding != null && (folding.size() > 1 || !folding.contains(label))) {
             logger.warn("Dataset label " + label
                     + " collides with another dataset after normalization: access denied.");
             return false;
