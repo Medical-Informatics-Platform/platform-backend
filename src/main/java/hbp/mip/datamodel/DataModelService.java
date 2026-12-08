@@ -108,11 +108,12 @@ public class DataModelService {
             assert !attributes.properties.get("cdes").isEmpty();
             DataModelDTO dataModel = attributes.properties.get("cdes").get(0);
 
-            Map<String, List<String>> datasetVariables = selectDatasetVariables(datasetsVariablesByDataModel, dataModel);
             List<DataModelDTO.EnumerationDTO> datasetEnumerations = selectDatasetEnumerations(datasetEnumerationsByDataModel, dataModel);
             List<DataModelDTO.EnumerationDTO> datasets = datasetEnumerations != null
                     ? datasetEnumerations
                     : dataModel.datasets();
+            // Exaflow keys /datasets_variables by dataset label; the backend contract is the code.
+            Map<String, List<String>> datasetVariables = selectDatasetVariables(datasetsVariablesByDataModel, dataModel, datasets);
 
             dataModelDTOs.add(new DataModelDTO(
                     dataModel.code(),
@@ -128,7 +129,8 @@ public class DataModelService {
         return dataModelDTOs;
     }
 
-    static Map<String, List<String>> selectDatasetVariables(Map<String, Map<String, List<String>>> datasetVariablesByDataModel, DataModelDTO dataModel) {
+    static Map<String, List<String>> selectDatasetVariables(Map<String, Map<String, List<String>>> datasetVariablesByDataModel, DataModelDTO dataModel,
+            List<DataModelDTO.EnumerationDTO> datasets) {
         if (datasetVariablesByDataModel == null || dataModel == null) {
             return Collections.emptyMap();
         }
@@ -138,7 +140,33 @@ public class DataModelService {
         if (variables == null) {
             variables = datasetVariablesByDataModel.get(dataModel.code());
         }
-        return keepKnownDatasetVariables(variables);
+        return rekeyDatasetVariablesByCode(keepKnownDatasetVariables(variables), datasets);
+    }
+
+    /**
+     * Exaflow keys /datasets_variables by dataset label; the backend contract (and the UI) is the
+     * dataset code. A label without an enumeration entry cannot be keyed and is omitted, the same
+     * fail-closed rule as unknown variables.
+     */
+    static Map<String, List<String>> rekeyDatasetVariablesByCode(Map<String, List<String>> variablesByLabel,
+            List<DataModelDTO.EnumerationDTO> datasets) {
+        if (datasets == null || datasets.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<String, String> codeByLabel = new HashMap<>();
+        for (DataModelDTO.EnumerationDTO dataset : datasets) {
+            if (dataset != null && dataset.code() != null && dataset.label() != null && !dataset.label().isBlank()) {
+                codeByLabel.put(dataset.label(), dataset.code());
+            }
+        }
+        Map<String, List<String>> rekeyed = new LinkedHashMap<>();
+        variablesByLabel.forEach((label, variables) -> {
+            String code = codeByLabel.get(label);
+            if (code != null) {
+                rekeyed.put(code, variables);
+            }
+        });
+        return Collections.unmodifiableMap(rekeyed);
     }
 
     /** Omits datasets whose variables are unknown (null or []): the UI reads a list as "only these

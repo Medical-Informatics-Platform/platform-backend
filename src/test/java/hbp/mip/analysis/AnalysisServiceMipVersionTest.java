@@ -2,6 +2,8 @@ package hbp.mip.analysis;
 
 import hbp.mip.algorithm.AnalysisRequestDTO;
 import hbp.mip.algorithm.AnalysisExecutionService;
+import hbp.mip.datamodel.DatasetLabelService;
+import hbp.mip.datamodel.DatasetLabels;
 import hbp.mip.user.ActiveUserService;
 import hbp.mip.utils.ClaimUtils;
 import hbp.mip.utils.Logger;
@@ -41,14 +43,20 @@ class AnalysisServiceMipVersionTest {
     private AnalysisExecutionService analysisExecutionService;
 
     @Mock
+    private DatasetLabelService datasetLabelService;
+
+    @Mock
     private Authentication authentication;
 
     private AnalysisService analysisService;
 
     @BeforeEach
     void setUp() {
+        // Execution resolves dataset references to the labels Exaflow executes; a label equal to the
+        // reference keeps the translated request structurally equal to the original for this fixture.
+        when(datasetLabelService.get(any())).thenReturn(new DatasetLabels(Map.of("dm:1", Map.of("ds1", "ds1"))));
         analysisService = new AnalysisService(activeUserService, claimUtils, analysisRepository,
-                analysisRunRepository, analysisExecutionService, false, "9.0.0", Duration.ofHours(24));
+                analysisRunRepository, analysisExecutionService, datasetLabelService, false, "9.0.0", Duration.ofHours(24));
     }
 
     @Test
