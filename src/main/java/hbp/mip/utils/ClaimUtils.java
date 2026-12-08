@@ -13,6 +13,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -63,15 +64,14 @@ public class ClaimUtils {
      * that resolves to no label is never allowed: nothing says which role would grant it.
      */
     private boolean mayUseDataset(List<String> authorities, String dataModel, String dataset, DatasetLabels labels,
-                                  Logger logger) {
+                                  Map<String, Set<String>> rolesByNormalized, Logger logger) {
         Set<String> datasetLabels = labels.labelsFor(dataModel, dataset);
         if (datasetLabels.isEmpty()) {
             logger.warn("Dataset " + dataset + " is not known in data model " + dataModel + ": access denied.");
             return false;
         }
-        Set<String> allLabels = labels.allLabels();
         return datasetLabels.stream()
-                .allMatch(label -> isGrantableLabel(label, allLabels, logger)
+                .allMatch(label -> isGrantableLabel(label, rolesByNormalized, logger)
                         && hasRoleAccess(authorities, getDatasetClaim(label), logger));
     }
 
@@ -82,9 +82,10 @@ public class ClaimUtils {
      * prefix+label impersonates the all-datasets claim (a label of "all" would), or when ANY OTHER
      * dataset label of the federation folds to the same role ("Site+A" and "Site A" would — roles are
      * federation-wide, so the comparison spans every data model). Denying the fold beats granting two
-     * datasets with one role.
+     * datasets with one role. The collision check reads the normalized-role index built once per
+     * catalog snapshot, so it stays constant-time per label.
      */
-    private boolean isGrantableLabel(String label, Collection<String> otherLabels, Logger logger) {
+    private boolean isGrantableLabel(String label, Map<String, Set<String>> rolesByNormalized, Logger logger) {
         if (label == null || normalizeRole(label).isEmpty()) {
             logger.warn("Dataset label " + label + " grants no role: access denied.");
             return false;
@@ -94,14 +95,28 @@ public class ClaimUtils {
             logger.warn("Dataset label " + label + " impersonates the all-datasets role: access denied.");
             return false;
         }
-        for (String other : otherLabels) {
-            if (!other.equals(label) && normalizedRole.equals(normalizeRole(getDatasetClaim(other)))) {
-                logger.warn("Dataset label " + label
-                        + " collides with another dataset after normalization: access denied.");
-                return false;
-            }
+        Set<String> folding = rolesByNormalized.get(normalizedRole);
+        if (folding != null && folding.size() > 1) {
+            logger.warn("Dataset label " + label
+                    + " collides with another dataset after normalization: access denied.");
+            return false;
         }
         return true;
+    }
+
+    /**
+     * The distinct labels grouped by the normalized role they would grant: a bucket larger than one
+     * is a collision the guards deny. Built once per catalog snapshot so the collision check stays
+     * constant-time per label instead of rescanning the federation's labels per reference.
+     */
+    private Map<String, Set<String>> normalizedRolesByLabel(Collection<String> labels) {
+        Map<String, Set<String>> byRole = new HashMap<>();
+        for (String label : labels) {
+            if (label != null && !normalizeRole(label).isEmpty()) {
+                byRole.computeIfAbsent(normalizeRole(getDatasetClaim(label)), role -> new HashSet<>()).add(label);
+            }
+        }
+        return byRole;
     }
 
     /**
@@ -122,8 +137,9 @@ public class ClaimUtils {
 
         if (!hasRoleAccess(authorities, allDatasetsAllowedClaim, logger)) {
             DatasetLabels datasetLabels = labels.get();
+            Map<String, Set<String>> rolesByNormalized = normalizedRolesByLabel(datasetLabels.allLabels());
             for (String dataset : analysisDatasets) {
-                if (!mayUseDataset(authorities, dataModel, dataset, datasetLabels, logger)) {
+                if (!mayUseDataset(authorities, dataModel, dataset, datasetLabels, rolesByNormalized, logger)) {
                     logger.warn("You are not allowed to use dataset: " + dataset);
                     throw new UnauthorizedException("You are not authorized to use these datasets.");
                 }
@@ -143,7 +159,9 @@ public class ClaimUtils {
             return true;
         }
         DatasetLabels datasetLabels = labels.get();
-        return datasets.stream().allMatch(dataset -> mayUseDataset(authorities, dataModel, dataset, datasetLabels, logger));
+        Map<String, Set<String>> rolesByNormalized = normalizedRolesByLabel(datasetLabels.allLabels());
+        return datasets.stream()
+                .allMatch(dataset -> mayUseDataset(authorities, dataModel, dataset, datasetLabels, rolesByNormalized, logger));
     }
 
     /**
@@ -159,10 +177,12 @@ public class ClaimUtils {
             return null;
         }
         DatasetLabels datasetLabels = labels.get();
+        // One index for the whole listing: the collision check is constant-time per reference.
+        Map<String, Set<String>> rolesByNormalized = normalizedRolesByLabel(datasetLabels.allLabels());
         Map<String, List<String>> usable = new HashMap<>();
         for (String dataModel : datasetLabels.dataModels()) {
             List<String> references = datasetLabels.references(dataModel).stream()
-                    .filter(reference -> mayUseDataset(authorities, dataModel, reference, datasetLabels, logger))
+                    .filter(reference -> mayUseDataset(authorities, dataModel, reference, datasetLabels, rolesByNormalized, logger))
                     .sorted()
                     .toList();
             usable.put(dataModel, references);
@@ -192,6 +212,7 @@ public class ClaimUtils {
                 .map(DataModelDTO.EnumerationDTO::label)
                 .filter(label -> label != null && !label.isBlank())
                 .collect(Collectors.toSet());
+        Map<String, Set<String>> rolesByNormalized = normalizedRolesByLabel(allDatasetLabels);
 
         List<DataModelDTO> userDataModels = new ArrayList<>();
         for (DataModelDTO curDataModel : allDataModels) {
@@ -206,7 +227,7 @@ public class ClaimUtils {
 
             for (DataModelDTO.EnumerationDTO dataset : dataModelDatasets) {
                 // The role names the dataset label; a label that grants no unambiguous role cannot be granted.
-                if (!isGrantableLabel(dataset.label(), allDatasetLabels, logger)
+                if (!isGrantableLabel(dataset.label(), rolesByNormalized, logger)
                         || !hasRoleAccess(authorities, getDatasetClaim(dataset.label()), logger)) {
                     continue;
                 }
