@@ -2,6 +2,8 @@ package hbp.mip.analysis;
 
 import hbp.mip.algorithm.AnalysisRequestDTO;
 import hbp.mip.algorithm.AnalysisExecutionService;
+import hbp.mip.datamodel.DatasetLabelService;
+import hbp.mip.datamodel.DatasetLabels;
 import hbp.mip.user.ActiveUserService;
 import hbp.mip.user.UserDTO;
 import hbp.mip.utils.ClaimUtils;
@@ -29,6 +31,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -55,6 +58,9 @@ class AnalysisServiceRunSaveTest {
     private AnalysisExecutionService analysisExecutionService;
 
     @Mock
+    private DatasetLabelService datasetLabelService;
+
+    @Mock
     private Authentication authentication;
 
     private final Logger logger = new Logger("user", "test");
@@ -63,6 +69,10 @@ class AnalysisServiceRunSaveTest {
 
     @BeforeEach
     void setUp() {
+        // Execution resolves dataset references to the labels Exaflow executes; a label equal to the
+        // reference keeps the translated request structurally equal to the original for this fixture.
+        lenient().when(datasetLabelService.get(any()))
+                .thenReturn(new DatasetLabels(Map.of("dm:1", Map.of("ds1", "ds1"))));
         analysisService = service(false);
     }
 
@@ -241,7 +251,7 @@ class AnalysisServiceRunSaveTest {
 
     private AnalysisService service(boolean authenticationIsEnabled) {
         return new AnalysisService(activeUserService, claimUtils, analysisRepository, analysisRunRepository,
-                analysisExecutionService, authenticationIsEnabled, "9.0.0", Duration.ofHours(24));
+                analysisExecutionService, datasetLabelService, authenticationIsEnabled, "9.0.0", Duration.ofHours(24));
     }
 
     private AnalysisRunDAO keptRun(String owner, Date created) {

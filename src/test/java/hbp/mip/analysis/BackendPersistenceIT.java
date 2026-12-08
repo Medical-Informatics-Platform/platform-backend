@@ -2,6 +2,8 @@ package hbp.mip.analysis;
 
 import hbp.mip.algorithm.AnalysisExecutionService;
 import hbp.mip.configurations.PersistenceConfiguration;
+import hbp.mip.datamodel.DatasetLabelService;
+import hbp.mip.datamodel.DatasetLabels;
 import hbp.mip.study.*;
 import hbp.mip.user.ActiveUserService;
 import hbp.mip.user.UserDTO;
@@ -85,8 +87,10 @@ class BackendPersistenceIT {
         assertNoObsoleteSchemaObjects();
         assertThat(jdbc.queryForObject("SELECT proargnames[1] FROM pg_proc WHERE oid = "
                 + "'analysis_datasets_readable(text,text)'::regprocedure", String.class)).isEqualTo("analysis_request");
+        assertThat(jdbc.queryForObject("SELECT to_regprocedure('analysis_datasets_readable_by_data_model(text,text)')",
+                String.class)).isNotNull();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM flyway_schema_history WHERE success", Integer.class))
-                .isEqualTo(6);
+                .isEqualTo(7);
     }
 
     @Test
@@ -138,6 +142,34 @@ class BackendPersistenceIT {
     }
 
     @Test
+    void scopedFunctionGrantsOnlyWithinTheDataModelAndCoversValidationDatasets() {
+        migrate(null);
+        String request = "{\"inputdata\":{\"data_model\":\"dm:1\",\"datasets\":[\"12\"],"
+                + "\"validation_datasets\":[\"13\"]}}";
+        assertThat(scopedReadable(request, "{\"dm:1\":[\"12\",\"13\"]}")).isTrue();
+        // The same codes are a different dataset inside another data model.
+        assertThat(scopedReadable(request, "{\"dm:2\":[\"12\",\"13\"]}")).isFalse();
+        // An unversioned allowed key is tied to the requested versioned model.
+        assertThat(scopedReadable(request, "{\"dm\":[\"12\",\"13\"]}")).isTrue();
+        // Validation datasets are covered too.
+        assertThat(scopedReadable(request, "{\"dm:1\":[\"12\"]}")).isFalse();
+        // An empty exact key denies: the unversioned tie never falls through to it.
+        assertThat(scopedReadable(request, "{\"dm:1\":[],\"dm\":[\"12\",\"13\"]}")).isFalse();
+        // Non-ASCII references are denied deterministically, whatever the database collation.
+        assertThat(scopedReadable("{\"inputdata\":{\"data_model\":\"dm:1\",\"datasets\":[\"ÉDSD\"]}}",
+                "{\"dm:1\":[\"édsd\"]}")).isFalse();
+        // An integer JSON dataset code arrives as its text form from jsonb_array_elements_text.
+        assertThat(scopedReadable("{\"inputdata\":{\"data_model\":\"dm:1\",\"datasets\":[12]}}",
+                "{\"dm:1\":[\"12\"]}")).isTrue();
+        // Fail closed: no data model, a flat V6 grant list, an unknown model, malformed JSON.
+        assertThat(scopedReadable("{\"inputdata\":{\"datasets\":[\"12\"]}}", "{\"dm\":[\"12\"]}")).isFalse();
+        assertThat(scopedReadable(request, "[\"12\",\"13\"]")).isFalse();
+        assertThat(scopedReadable(request, null)).isFalse();
+        assertThat(scopedReadable("not JSON", "{\"dm:1\":[\"12\",\"13\"]}")).isFalse();
+        assertThat(scopedReadable(request, "invalid JSON")).isFalse();
+    }
+
+    @Test
     void migratedRunsQueriesAndStudyOperationsKeepTheirBehavior() {
         migrate("5");
         seedV5();
@@ -168,9 +200,15 @@ class BackendPersistenceIT {
         var reader = principal("reader", "research_dataset_ds1");
         var page = analyses.getAnalyses(reader, null, null, null, null, true, false, false,
                 0, 1, "created", true, LOGGER);
-        assertThat(page.totalAnalyses()).isEqualTo(2);
-        assertThat(page.totalPages()).isEqualTo(2);
+        // Fail-closed listing: only the reader's own analysis remains. Shared id(1) validates on DS2, a
+        // role the reader lacks, and shared id(2) names no data model, so neither dataset grant covers them.
+        assertThat(page.totalAnalyses()).isEqualTo(1);
+        assertThat(page.totalPages()).isEqualTo(1);
         assertThat(page.analyses()).hasSize(1);
+        // List and detail agree: holding both dataset roles makes shared id(1) visible and readable.
+        var readerWithBothDatasets = principal("reader", "research_dataset_ds1", "research_dataset_ds2");
+        assertThat(analyses.getAnalyses(readerWithBothDatasets, null, null, null, null, true, false, false,
+                0, 10, "created", true, LOGGER).totalAnalyses()).isEqualTo(2);
         assertThatThrownBy(() -> analyses.getAnalysis(reader, id(1).toString(), LOGGER))
                 .isInstanceOf(UnauthorizedException.class);
         assertThat(analyses.getAnalysis(principal("reader", "research_dataset_ds1", "research_dataset_ds2"),
@@ -237,6 +275,10 @@ class BackendPersistenceIT {
         when(users.getActiveUser(any())).thenAnswer(call -> user(call.<org.springframework.security.core.Authentication>getArgument(0).getName()));
         context.registerBean(ActiveUserService.class, () -> users);
         context.registerBean(AnalysisExecutionService.class, () -> execution);
+        // Deterministic labels for the seeded fixtures: listing and access checks never reach Exaflow.
+        var datasetLabels = mock(DatasetLabelService.class);
+        when(datasetLabels.get(any())).thenReturn(new DatasetLabels(Map.of("dm:1", Map.of("ds1", "DS1", "ds2", "DS2"))));
+        context.registerBean(DatasetLabelService.class, () -> datasetLabels);
         context.register(PersistenceConfiguration.class, ClaimUtils.class, AnalysisService.class, StudyService.class);
         context.refresh();
     }
@@ -288,6 +330,11 @@ class BackendPersistenceIT {
 
     private Boolean readable(String prefix, String request, String allowed) {
         return jdbc.queryForObject("SELECT " + prefix + "_datasets_readable(?::text, ?::text)", Boolean.class, request, allowed);
+    }
+
+    private Boolean scopedReadable(String request, String allowed) {
+        return jdbc.queryForObject("SELECT analysis_datasets_readable_by_data_model(?::text, ?::text)",
+                Boolean.class, request, allowed);
     }
 
     private void assertNoObsoleteSchemaObjects() {

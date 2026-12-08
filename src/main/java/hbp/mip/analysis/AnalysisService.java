@@ -2,6 +2,8 @@ package hbp.mip.analysis;
 
 import hbp.mip.algorithm.AnalysisRequestDTO;
 import hbp.mip.algorithm.AnalysisExecutionService;
+import hbp.mip.datamodel.DatasetLabelService;
+import hbp.mip.datamodel.DatasetLabels;
 import hbp.mip.user.ActiveUserService;
 import hbp.mip.user.UserDTO;
 import hbp.mip.utils.*;
@@ -27,6 +29,7 @@ public class AnalysisService {
     private final AnalysisRepository analysisRepository;
     private final AnalysisRunRepository analysisRunRepository;
     private final AnalysisExecutionService analysisExecutionService;
+    private final DatasetLabelService datasetLabelService;
     private final boolean authenticationIsEnabled;
     private final String mipVersion;
     private final Duration runDraftTtl;
@@ -37,6 +40,7 @@ public class AnalysisService {
             AnalysisRepository analysisRepository,
             AnalysisRunRepository analysisRunRepository,
             AnalysisExecutionService analysisExecutionService,
+            DatasetLabelService datasetLabelService,
             @Value("${authentication.enabled}") boolean authenticationIsEnabled,
             @Value("${mip.version}") String mipVersion,
             @Value("${analyses.run-draft-ttl}") Duration runDraftTtl) {
@@ -45,6 +49,7 @@ public class AnalysisService {
         this.analysisRepository = analysisRepository;
         this.analysisRunRepository = analysisRunRepository;
         this.analysisExecutionService = analysisExecutionService;
+        this.datasetLabelService = datasetLabelService;
         this.authenticationIsEnabled = authenticationIsEnabled;
         this.mipVersion = mipVersion;
         this.runDraftTtl = runDraftTtl;
@@ -108,7 +113,13 @@ public class AnalysisService {
     private Specification<AnalysisDAO> sharedAndReadable(Authentication authentication, boolean shared,
             boolean hasAccessRights, Logger logger) {
         Specification<AnalysisDAO> spec = new AnalysisSpecifications.SharedAnalysis(shared);
-        List<String> datasets = hasAccessRights ? null : claimUtils.usableDatasets(authentication, logger);
+        if (!shared) {
+            // SharedAnalysis(false) matches no rows: the dataset filter cannot widen it, and skipping
+            // the label fetch keeps private listings off the Exaflow metadata endpoint.
+            return spec;
+        }
+        Map<String, List<String>> datasets = hasAccessRights ? null
+                : claimUtils.usableDatasets(authentication, () -> labelsOrNone(logger), logger);
         return datasets == null
                 ? spec
                 : spec.and(new AnalysisSpecifications.DatasetsReadable(convertObjectToJsonString(datasets)));
@@ -159,18 +170,105 @@ public class AnalysisService {
             return true;
         }
         return analysisDAO.isShared()
-                && claimUtils.hasAccessRightsOnDatasets(authentication, datasetsOf(analysisDAO), logger);
+                && hasAccessRightsOnDatasetsOf(authentication, analysisDAO, logger);
     }
 
-    private static List<String> datasetsOf(AnalysisDAO analysisDAO) {
+    private boolean hasAccessRightsOnDatasetsOf(Authentication authentication, AnalysisDAO analysisDAO,
+            Logger logger) {
         AnalysisRequestDTO analysisRequest = AnalysisRequestDTO.fromStored(analysisDAO.getAnalysisRequest());
-        return analysisRequest != null && analysisRequest.inputdata() != null ? analysisRequest.inputdata().allDatasets() : null;
+        if (analysisRequest == null || analysisRequest.inputdata() == null) {
+            return false;
+        }
+        // Analyses saved before dataset codes became numeric name their datasets by the old text code.
+        return claimUtils.hasAccessRightsOnDatasets(authentication, analysisRequest.inputdata().data_model(),
+                analysisRequest.inputdata().allDatasets(), () -> labelsOrNone(logger), logger);
     }
 
-    private void validateDatasetAccess(Authentication authentication, AnalysisRequestDTO analysisRequest, Logger logger) {
-        if (authenticationIsEnabled) {
-            claimUtils.validateAccessRightsOnDatasets(authentication, analysisRequest.inputdata().allDatasets(), logger);
+    /** For reads and lists: when the labels cannot be fetched nothing resolves, so every dataset is denied. */
+    private DatasetLabels labelsOrNone(Logger logger) {
+        try {
+            return datasetLabelService.get(logger);
+        } catch (InternalServerError e) {
+            return DatasetLabels.NONE;
         }
+    }
+
+    private AnalysisDTO executeAnalysis(Authentication authentication, AnalysisExecutionDTO analysisExecutionDTO,
+            boolean preview, Logger logger) {
+        AnalysisExecutionService.requireRunnable(analysisExecutionDTO.analysisRequest(), logger);
+        analysisRequestParametersLogging(analysisExecutionDTO, logger);
+
+        // Exaflow names datasets by label while the UI and stored requests name them by (numeric) code.
+        // Authorize the references first against one catalog snapshot, so an inaccessible reference is
+        // refused uniformly whether it is unknown or merely forbidden; then translate the references to
+        // the labels Exaflow executes and submit that copy. References reaching the translation are
+        // resolvable for the authorized user; the all-datasets role skips authorization, so its unknown
+        // or ambiguous references are refused there as bad requests.
+        DatasetLabels labels = datasetLabelService.get(logger);
+        validateDatasetAccess(authentication, analysisExecutionDTO.analysisRequest(), labels, logger);
+        AnalysisRequestDTO exaflowRequest =
+                withExaflowDatasetLabels(analysisExecutionDTO.analysisRequest(), labels, logger);
+
+        UUID uuid = UUID.randomUUID();
+        AnalysisExecutionService.AnalysisResultDTO analysisResult = preview
+                ? analysisExecutionService.previewAnalysis(uuid, exaflowRequest, logger)
+                : analysisExecutionService.runAnalysis(uuid, exaflowRequest, logger);
+
+        return new AnalysisDTO(uuid, analysisExecutionDTO.name(), null, null, null, null, null, null,
+                analysisResult.body(),
+                analysisResult.code() >= 400 ? AnalysisDAO.Status.error : AnalysisDAO.Status.success,
+                analysisExecutionDTO.analysisRequest(),
+                mipVersion);
+    }
+
+    private void validateDatasetAccess(Authentication authentication, AnalysisRequestDTO analysisRequest,
+            DatasetLabels labels, Logger logger) {
+        if (authenticationIsEnabled) {
+            claimUtils.validateAccessRightsOnDatasets(authentication, analysisRequest.inputdata().data_model(),
+                    analysisRequest.inputdata().allDatasets(), () -> labels, logger);
+        }
+    }
+
+    /**
+     * A copy of the request whose dataset references are resolved to the labels Exaflow executes.
+     * The original request keeps the references the user sent, for storage and display.
+     */
+    private AnalysisRequestDTO withExaflowDatasetLabels(AnalysisRequestDTO analysisRequest, DatasetLabels labels,
+            Logger logger) {
+        AnalysisRequestDTO.AnalysisInputDataDTO inputdata = analysisRequest.inputdata();
+        List<String> datasets = resolveDatasetLabels(inputdata.data_model(), inputdata.datasets(), labels, logger);
+        List<String> validation = resolveDatasetLabels(inputdata.data_model(), inputdata.validation_datasets(),
+                labels, logger);
+        return new AnalysisRequestDTO(analysisRequest.request_id(),
+                new AnalysisRequestDTO.AnalysisInputDataDTO(inputdata.data_model(), datasets, validation,
+                        inputdata.filters(), inputdata.variables()),
+                analysisRequest.preprocessing(), analysisRequest.algorithm());
+    }
+
+    /**
+     * Resolves every dataset reference to the single label it stands for. A reference that resolves to
+     * nothing is unknown, and one that resolves to several labels is ambiguous: Exaflow executes one
+     * dataset per reference, so both are refused as bad requests instead of guessed.
+     */
+    private List<String> resolveDatasetLabels(String dataModel, List<String> references, DatasetLabels labels,
+            Logger logger) {
+        if (references == null) {
+            return null;
+        }
+        List<String> resolved = new ArrayList<>(references.size());
+        for (String reference : references) {
+            Set<String> matching = labels.labelsFor(dataModel, reference);
+            if (matching.isEmpty()) {
+                logger.warn("Dataset " + reference + " is not known in data model " + dataModel + ".");
+                throw new BadRequestException("Unknown dataset: " + reference + ".");
+            }
+            if (matching.size() > 1) {
+                logger.warn("Dataset reference " + reference + " is ambiguous in data model " + dataModel + ".");
+                throw new BadRequestException("Ambiguous dataset reference: " + reference + ".");
+            }
+            resolved.add(matching.iterator().next());
+        }
+        return resolved;
     }
 
     /** Runs an analysis and returns its result without storing anything. */
@@ -192,24 +290,6 @@ public class AnalysisService {
             keepRun(run, analysisExecutionDTO.analysisRequest(), started, user, logger);
         }
         return run;
-    }
-
-    private AnalysisDTO executeAnalysis(Authentication authentication, AnalysisExecutionDTO analysisExecutionDTO,
-            boolean preview, Logger logger) {
-        AnalysisExecutionService.requireRunnable(analysisExecutionDTO.analysisRequest(), logger);
-        analysisRequestParametersLogging(analysisExecutionDTO, logger);
-
-        validateDatasetAccess(authentication, analysisExecutionDTO.analysisRequest(), logger);
-        UUID uuid = UUID.randomUUID();
-        AnalysisExecutionService.AnalysisResultDTO analysisResult = preview
-                ? analysisExecutionService.previewAnalysis(uuid, analysisExecutionDTO.analysisRequest(), logger)
-                : analysisExecutionService.runAnalysis(uuid, analysisExecutionDTO.analysisRequest(), logger);
-
-        return new AnalysisDTO(uuid, analysisExecutionDTO.name(), null, null, null, null, null, null,
-                analysisResult.body(),
-                analysisResult.code() >= 400 ? AnalysisDAO.Status.error : AnalysisDAO.Status.success,
-                analysisExecutionDTO.analysisRequest(),
-                mipVersion);
     }
 
     private void keepRun(AnalysisDTO run, AnalysisRequestDTO analysisRequest, Date started, UserDTO user,

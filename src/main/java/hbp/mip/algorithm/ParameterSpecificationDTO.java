@@ -16,7 +16,8 @@ public record ParameterSpecificationDTO(
         ParameterEnumSpecificationDTO dict_values_enums,
         String dict_values_type,
         Double min,
-        Double max) {
+        Double max,
+        List<String> variable_types) {
     public record ParameterEnumSpecificationDTO(
             String type,
             List<Object> source) {
