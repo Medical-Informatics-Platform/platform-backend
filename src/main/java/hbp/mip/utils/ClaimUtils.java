@@ -188,6 +188,7 @@ public class ClaimUtils {
         Set<String> allDatasetLabels = allDataModels.stream()
                 .filter(model -> model.datasets() != null)
                 .flatMap(model -> model.datasets().stream())
+                .filter(dataset -> dataset != null)
                 .map(DataModelDTO.EnumerationDTO::label)
                 .filter(label -> label != null && !label.isBlank())
                 .collect(Collectors.toSet());
@@ -259,7 +260,7 @@ public class ClaimUtils {
             return null;
         }
         return variables.stream()
-                .map(variable -> "dataset".equals(variable.getCode())
+                .map(variable -> variable != null && "dataset".equals(variable.getCode())
                         ? withAuthorizedEnumerations(variable, authorizedCodes)
                         : variable)
                 .toList();
@@ -272,7 +273,7 @@ public class ClaimUtils {
             return null;
         }
         return groups.stream()
-                .map(group -> new DataModelDTO.DataModelGroupDTO(
+                .map(group -> group == null ? null : new DataModelDTO.DataModelGroupDTO(
                         group.code(),
                         group.label(),
                         withAuthorizedVariables(group.variables(), authorizedCodes),
