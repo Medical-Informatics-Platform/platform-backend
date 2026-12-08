@@ -245,4 +245,75 @@ class ClaimUtilsDatasetLabelAccessTest {
         assertThat(claimUtils.getAuthorizedDataModels(logger, withRoles("research_dataset_all"), List.of(model)))
                 .containsExactly(model);
     }
+
+    @Test
+    void caseCollidingCodeWithoutALabelDeniesTheWholeReference() {
+        DatasetLabels labels = new DatasetLabels(Map.of(MODEL, Map.of("a", "First", "A", " ")));
+
+        // The reference matches the grantable code "a" AND the ungrantable code "A": nothing resolves.
+        assertThat(labels.labelsFor(MODEL, "a")).isEmpty();
+        assertThat(claimUtils.hasAccessRightsOnDatasets(withRoles("research_dataset_first"), MODEL, List.of("a"),
+                () -> labels, logger)).isFalse();
+        assertThatThrownBy(() -> claimUtils.validateAccessRightsOnDatasets(withRoles("research_dataset_first"),
+                MODEL, List.of("a"), () -> labels, logger)).isInstanceOf(UnauthorizedException.class);
+    }
+
+    @Test
+    void labelFoldingToNothingGrantsNoRole() {
+        DatasetLabels labels = new DatasetLabels(Map.of(MODEL, Map.of("12", "+++")));
+
+        // normalizeRole strips '+', so the claim of a "+++" label is the bare prefix — a role could
+        // hold it; the guard denies the label instead of letting the fold grant it.
+        assertThat(claimUtils.hasAccessRightsOnDatasets(withRoles("research_dataset_"), MODEL, List.of("12"),
+                () -> labels, logger)).isFalse();
+    }
+
+    @Test
+    void labelsCollidingAfterNormalizationGrantNoRole() {
+        DatasetLabels labels = new DatasetLabels(Map.of(MODEL, Map.of("1", "Site+A", "2", "Site A")));
+
+        // One role string would name both datasets; the fold is denied for every colliding label.
+        Authentication user = withRoles("research_dataset_sitea");
+        assertThat(claimUtils.hasAccessRightsOnDatasets(user, MODEL, List.of("1"), () -> labels, logger)).isFalse();
+        assertThat(claimUtils.hasAccessRightsOnDatasets(user, MODEL, List.of("2"), () -> labels, logger)).isFalse();
+    }
+
+    @Test
+    void datasetCdeEnumerationsAreFilteredToAuthorizedDatasets() {
+        DataModelDTO.CommonDataElementDTO gender = cde("gender", "Gender", "binary", null);
+        DataModelDTO.CommonDataElementDTO datasetCde = cde("dataset", "Dataset", "nominal",
+                List.of(new DataModelDTO.EnumerationDTO("12", "EDSD"),
+                        new DataModelDTO.EnumerationDTO("13", "Adni Study"),
+                        new DataModelDTO.EnumerationDTO("14", "Hidden")));
+        DataModelDTO model = new DataModelDTO("dementia", "0.1", "Dementia", false, List.of(gender, datasetCde),
+                List.of(),
+                List.of(new DataModelDTO.EnumerationDTO("12", "EDSD"),
+                        new DataModelDTO.EnumerationDTO("13", "Adni Study"),
+                        new DataModelDTO.EnumerationDTO("14", "Hidden")),
+                Map.of("12", List.of("gender"), "13", List.of("gender"), "14", List.of("gender")));
+
+        List<DataModelDTO> filtered = claimUtils.getAuthorizedDataModels(logger,
+                withRoles("research_dataset_edsd"), List.of(model));
+
+        assertThat(filtered).singleElement().satisfies(m -> {
+            assertThat(m.datasets()).extracting(DataModelDTO.EnumerationDTO::code).containsExactly("12");
+            // The dataset CDE enumerates every dataset; a restricted user sees only the granted ones.
+            assertThat(m.variables()).filteredOn(v -> "dataset".equals(v.getCode())).singleElement()
+                    .satisfies(censored -> assertThat(censored.getEnumerations())
+                            .extracting(DataModelDTO.EnumerationDTO::code).containsExactly("12"));
+            // Other CDEs pass through untouched.
+            assertThat(m.variables()).filteredOn(v -> "gender".equals(v.getCode())).singleElement()
+                    .isSameAs(gender);
+        });
+    }
+
+    private static DataModelDTO.CommonDataElementDTO cde(String code, String label, String type,
+            List<DataModelDTO.EnumerationDTO> enumerations) {
+        DataModelDTO.CommonDataElementDTO cde = new DataModelDTO.CommonDataElementDTO();
+        cde.setCode(code);
+        cde.setLabel(label);
+        cde.setType(type);
+        cde.setEnumerations(enumerations);
+        return cde;
+    }
 }

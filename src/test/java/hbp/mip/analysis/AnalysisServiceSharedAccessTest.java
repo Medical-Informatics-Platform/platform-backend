@@ -42,6 +42,7 @@ import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** Sharing does not open the data: readers of someone else's analysis need its datasets. Real ClaimUtils. */
@@ -115,6 +116,18 @@ class AnalysisServiceSharedAccessTest {
         CriteriaBuilder cb = listedWith("research_dataset_DS1", "research_dataset_ds2", "other_role");
 
         verify(cb).literal("{\"dm:1\":[\"1\",\"2\",\"ds1\",\"ds2\"]}");
+    }
+
+    @Test
+    void privateListsWithoutSharedSkipTheDatasetLabelFetch() {
+        when(analysisRepository.findAll(any(Specification.class), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(analysis("reader", false, ANALYSIS))));
+
+        service.getAnalyses(user("research_dataset_ds1"), null, null, null, null, false, false, false, 0, 10,
+                "created", true, logger);
+
+        // SharedAnalysis(false) matches no rows: a private list must not fetch the label catalog.
+        verifyNoInteractions(datasetLabelService);
     }
 
     @Test

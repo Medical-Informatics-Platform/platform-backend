@@ -10,6 +10,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -68,7 +69,38 @@ public class ClaimUtils {
             logger.warn("Dataset " + dataset + " is not known in data model " + dataModel + ": access denied.");
             return false;
         }
-        return datasetLabels.stream().allMatch(label -> hasRoleAccess(authorities, getDatasetClaim(label), logger));
+        Set<String> siblingLabels = labels.labels(dataModel);
+        return datasetLabels.stream()
+                .allMatch(label -> isGrantableLabel(label, siblingLabels, logger)
+                        && hasRoleAccess(authorities, getDatasetClaim(label), logger));
+    }
+
+    /**
+     * A dataset label can only grant a role when that role is unambiguous. The normalization that keeps
+     * Keycloak roles comparable (whitespace, '+', '[', ']' removed — kept for backward compatibility)
+     * can fold distinct labels together, so a label is denied when its normalized form is empty, when
+     * prefix+label impersonates the all-datasets claim (a label of "all" would), or when a sibling
+     * dataset label folds to the same role ("Site+A" and "Site A" would). Denying the fold beats
+     * granting two datasets with one role.
+     */
+    private boolean isGrantableLabel(String label, Collection<String> siblingLabels, Logger logger) {
+        if (label == null || normalizeRole(label).isEmpty()) {
+            logger.warn("Dataset label " + label + " grants no role: access denied.");
+            return false;
+        }
+        String normalizedRole = normalizeRole(getDatasetClaim(label));
+        if (normalizedRole.equals(normalizeRole(allDatasetsAllowedClaim))) {
+            logger.warn("Dataset label " + label + " impersonates the all-datasets role: access denied.");
+            return false;
+        }
+        for (String sibling : siblingLabels) {
+            if (!sibling.equals(label) && normalizedRole.equals(normalizeRole(getDatasetClaim(sibling)))) {
+                logger.warn("Dataset label " + label
+                        + " collides with another dataset after normalization: access denied.");
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -160,10 +192,14 @@ public class ClaimUtils {
             List<DataModelDTO.EnumerationDTO> userDataModelDatasets = new ArrayList<>();
             Map<String, List<String>> filteredDatasetVariables = new HashMap<>();
             Map<String, List<String>> originalDatasetVariables = curDataModel.datasetsVariables();
+            Set<String> siblingLabels = dataModelDatasets.stream()
+                    .map(DataModelDTO.EnumerationDTO::label)
+                    .filter(label -> label != null && !label.isBlank())
+                    .collect(Collectors.toSet());
 
             for (DataModelDTO.EnumerationDTO dataset : dataModelDatasets) {
-                // The role names the dataset label; a dataset without one cannot be granted.
-                if (dataset.label() == null || dataset.label().isBlank()
+                // The role names the dataset label; a label that grants no unambiguous role cannot be granted.
+                if (!isGrantableLabel(dataset.label(), siblingLabels, logger)
                         || !hasRoleAccess(authorities, getDatasetClaim(dataset.label()), logger)) {
                     continue;
                 }
@@ -184,13 +220,26 @@ public class ClaimUtils {
             Map<String, List<String>> userDatasetsVariables = filteredDatasetVariables.isEmpty()
                     ? Collections.emptyMap()
                     : Collections.unmodifiableMap(filteredDatasetVariables);
+            // The dataset CDE enumerates every dataset of the model; a restricted user must only see
+            // the datasets they may use, so its enumerations are filtered like the datasets list.
+            Set<String> authorizedCodes = userDataModelDatasets.stream()
+                    .map(DataModelDTO.EnumerationDTO::code)
+                    .filter(code -> code != null)
+                    .collect(Collectors.toSet());
+            List<DataModelDTO.CommonDataElementDTO> authorizedVariables = curDataModel.variables() == null
+                    ? null
+                    : curDataModel.variables().stream()
+                            .map(variable -> "dataset".equals(variable.getCode())
+                                    ? withAuthorizedEnumerations(variable, authorizedCodes)
+                                    : variable)
+                            .toList();
 
             DataModelDTO userDataModel = new DataModelDTO(
                     curDataModel.code(),
                     curDataModel.version(),
                     curDataModel.label(),
                     curDataModel.longitudinal(),
-                    curDataModel.variables(),
+                    authorizedVariables,
                     curDataModel.groups(),
                     safeDatasets,
                     userDatasetsVariables
@@ -198,5 +247,24 @@ public class ClaimUtils {
             userDataModels.add(userDataModel);
         }
         return userDataModels;
+    }
+
+    /** A copy of a CDE whose enumerations are restricted to the dataset codes the user may use. */
+    private static DataModelDTO.CommonDataElementDTO withAuthorizedEnumerations(
+            DataModelDTO.CommonDataElementDTO variable, Set<String> authorizedCodes) {
+        DataModelDTO.CommonDataElementDTO copy = new DataModelDTO.CommonDataElementDTO();
+        copy.setCode(variable.getCode());
+        copy.setLabel(variable.getLabel());
+        copy.setDescription(variable.getDescription());
+        copy.setEnumerations(variable.getEnumerations() == null ? null
+                : variable.getEnumerations().stream()
+                        .filter(enumeration -> enumeration != null && authorizedCodes.contains(enumeration.code()))
+                        .toList());
+        copy.setMinValue(variable.getMinValue());
+        copy.setMaxValue(variable.getMaxValue());
+        copy.setType(variable.getType());
+        copy.setMethodology(variable.getMethodology());
+        copy.setUnits(variable.getUnits());
+        return copy;
     }
 }

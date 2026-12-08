@@ -23,12 +23,13 @@ public record DatasetLabels(Map<String, Map<String, String>> labelsByCodeByDataM
     /**
      * The labels a dataset reference stands for in a data model; empty when it cannot be resolved.
      * A reference is a dataset code (compared case-insensitively) and a matching code decides: a code
-     * without a usable label denies instead of inheriting the label role of another dataset. When no
-     * code matches, the reference may be a legacy text code kept by an analysis saved before codes
-     * became numeric: it then has to equal a dataset label, ignoring case. Several labels come back
-     * only when the reference is ambiguous, and callers then need the role of every one of them.
-     * References are ASCII-only: folding non-ASCII differently in Java and in the SQL comparison could
-     * let a listing grant what the detail check denies.
+     * without a usable label denies instead of inheriting the label role of another dataset — and when
+     * a case-colliding sibling code also matched, the whole reference denies, because one meaning of
+     * it is ungrantable. When no code matches, the reference may be a legacy text code kept by an
+     * analysis saved before codes became numeric: it then has to equal a dataset label, ignoring case.
+     * Several labels come back only when the reference is ambiguous, and callers then need the role of
+     * every one of them. References are ASCII-only: folding non-ASCII differently in Java and in the
+     * SQL comparison could let a listing grant what the detail check denies.
      */
     public Set<String> labelsFor(String dataModel, String reference) {
         Map<String, String> labelsByCode = labelsByCodeOf(dataModel);
@@ -39,20 +40,46 @@ public record DatasetLabels(Map<String, Map<String, String>> labelsByCodeByDataM
 
         Set<String> byCode = new HashSet<>();
         Set<String> byLabel = new HashSet<>();
-        Set<String> matchedCodes = new HashSet<>();
+        boolean[] codeMatched = {false};
+        boolean[] unlabeledCodeMatched = {false};
         labelsByCode.forEach((code, label) -> {
             boolean usableLabel = label != null && !label.isBlank();
             if (code != null && code.toLowerCase(Locale.ROOT).equals(wanted)) {
-                matchedCodes.add(code);
+                codeMatched[0] = true;
                 if (usableLabel) {
                     byCode.add(label);
+                } else {
+                    unlabeledCodeMatched[0] = true;
                 }
             }
             if (usableLabel && label.toLowerCase(Locale.ROOT).equals(wanted)) {
                 byLabel.add(label);
             }
         });
-        return Collections.unmodifiableSet(matchedCodes.isEmpty() ? byLabel : byCode);
+        if (unlabeledCodeMatched[0]) {
+            // A matched code without a usable label makes the reference unresolvable: denying beats
+            // granting the label role of a case-colliding sibling code, e.g. {"a":"First","A":" "}.
+            return Set.of();
+        }
+        return Collections.unmodifiableSet(codeMatched[0] ? byCode : byLabel);
+    }
+
+    /**
+     * The usable labels of a data model, resolved the same way as {@link #labelsFor}: what a grant can
+     * name, and what role-collision detection compares a label against.
+     */
+    public Set<String> labels(String dataModel) {
+        Map<String, String> labelsByCode = labelsByCodeOf(dataModel);
+        if (labelsByCode == null) {
+            return Set.of();
+        }
+        Set<String> labels = new HashSet<>();
+        labelsByCode.values().forEach(label -> {
+            if (label != null && !label.isBlank()) {
+                labels.add(label);
+            }
+        });
+        return Collections.unmodifiableSet(labels);
     }
 
     /**

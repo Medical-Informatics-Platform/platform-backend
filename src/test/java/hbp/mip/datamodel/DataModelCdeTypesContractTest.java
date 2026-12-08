@@ -70,14 +70,17 @@ class DataModelCdeTypesContractTest {
     }
 
     @Test
-    void keysDatasetVariablesByNumericDatasetCode() {
+    void rekeysLabelKeyedDatasetVariablesByCode() {
+        // Exaflow keys /datasets_variables by dataset label; the backend contract (and the UI) is the code.
         Map<String, Map<String, List<String>>> exaflow = JsonConverters.convertJsonStringToObject(
-                "{\"dementia:0.1\":{\"12\":[\"dataset\",\"gender\"]}}",
+                "{\"dementia:0.1\":{\"EDSD\":[\"dataset\",\"gender\"],\"Unknown\":[\"x\"]}}",
                 new TypeToken<Map<String, Map<String, List<String>>>>() {
                 }.getType());
 
         DataModelDTO dataModel = new DataModelDTO("dementia", "0.1", "d", false, List.of(), List.of(), List.of(), null);
-        assertThat(DataModelService.selectDatasetVariables(exaflow, dataModel))
+        List<DataModelDTO.EnumerationDTO> datasets = List.of(new DataModelDTO.EnumerationDTO("12", "EDSD"));
+        // A label without an enumeration entry cannot be keyed and is omitted, like unknown variables.
+        assertThat(DataModelService.selectDatasetVariables(exaflow, dataModel, datasets))
                 .containsOnly(Map.entry("12", List.of("dataset", "gender")));
     }
 }

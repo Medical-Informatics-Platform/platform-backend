@@ -1,7 +1,10 @@
 package hbp.mip.datamodel;
 
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 
@@ -110,5 +113,109 @@ class DatasetLabelServiceTest {
         };
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> expired.get(logger))
                 .isInstanceOf(hbp.mip.utils.Exceptions.InternalServerError.class);
+    }
+
+    @Test
+    void aValidAnswerIsFetchedOverHttpAndCached() throws Exception {
+        int[] requests = {0};
+        HttpServer server = startServer(exchange -> {
+            requests[0]++;
+            byte[] body = "{\"m:1\":{\"dataset\":{\"enumerations\":{\"1\":\"A\"}}}}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(body);
+            }
+        });
+        try {
+            DatasetLabelService service = new DatasetLabelService(url(server), Duration.ofHours(1));
+            hbp.mip.utils.Logger logger = new hbp.mip.utils.Logger("user", "test");
+
+            assertThat(service.get(logger).labelsFor("m:1", "1")).containsExactly("A");
+            assertThat(service.get(logger).labelsFor("m:1", "1")).containsExactly("A");
+            // The TTL serves the second caller from the cache: one fetch, not one per request.
+            assertThat(requests[0]).isEqualTo(1);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void anErrorAnswerIsRefusedInsteadOfCached() throws Exception {
+        HttpServer server = startServer(exchange -> {
+            exchange.sendResponseHeaders(500, -1);
+            exchange.close();
+        });
+        try {
+            DatasetLabelService service = new DatasetLabelService(url(server), Duration.ofHours(1));
+
+            assertThatThrownBy(() -> service.get(new hbp.mip.utils.Logger("user", "test")))
+                    .isInstanceOf(hbp.mip.utils.Exceptions.InternalServerError.class);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void redirectsAreNotFollowed() throws Exception {
+        int[] realRequests = {0};
+        HttpServer server = startServer(exchange -> {
+            if (exchange.getRequestURI().getPath().equals("/real")) {
+                realRequests[0]++;
+                byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                try (OutputStream out = exchange.getResponseBody()) {
+                    out.write(body);
+                }
+                return;
+            }
+            exchange.getResponseHeaders().add("Location", "/real");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        try {
+            DatasetLabelService service = new DatasetLabelService(url(server), Duration.ofHours(1));
+
+            // 302 is not metadata: the answer fails without following, so a chain cannot multiply
+            // the connect/read waits under the refresh lock.
+            assertThatThrownBy(() -> service.get(new hbp.mip.utils.Logger("user", "test")))
+                    .isInstanceOf(hbp.mip.utils.Exceptions.InternalServerError.class);
+            assertThat(realRequests[0]).isZero();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void anOversizedAnswerIsRefused() throws Exception {
+        HttpServer server = startServer(exchange -> {
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream out = exchange.getResponseBody()) {
+                byte[] chunk = new byte[8192];
+                java.util.Arrays.fill(chunk, (byte) 'x');
+                for (int written = 0; written < 5_000_100; written += chunk.length) {
+                    out.write(chunk);
+                }
+            }
+        });
+        try {
+            DatasetLabelService service = new DatasetLabelService(url(server), Duration.ofHours(1));
+
+            // Above the size cap the answer is refused instead of eating the heap under the lock.
+            assertThatThrownBy(() -> service.get(new hbp.mip.utils.Logger("user", "test")))
+                    .isInstanceOf(hbp.mip.utils.Exceptions.InternalServerError.class);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static HttpServer startServer(com.sun.net.httpserver.HttpHandler handler) throws java.io.IOException {
+        HttpServer server = HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", handler);
+        server.start();
+        return server;
+    }
+
+    private static String url(HttpServer server) {
+        return "http://127.0.0.1:" + server.getAddress().getPort() + "/cdes_metadata";
     }
 }

@@ -31,11 +31,17 @@ public class DatasetLabelService {
 
     /**
      * Bounded so an unresponsive Exaflow cannot hold the refresh lock, and with it every access check,
-     * indefinitely: the read timeout bounds inactivity, the deadline bounds a trickling whole response.
+     * indefinitely: the read timeout bounds inactivity, the deadline bounds a trickling whole response
+     * (headers included), redirects are not followed so a chain cannot multiply the waits, and the
+     * size cap keeps a broken answer from eating the heap. Residual: a peer trickling header bytes
+     * within the read timeout can still delay getResponseCode(); a guaranteed header-phase bound
+     * needs watchdog-driven cancellation, deferred for this trusted first-party peer.
      */
     private static final int CONNECT_TIMEOUT_MILLIS = 5_000;
     private static final int READ_TIMEOUT_MILLIS = 5_000;
     private static final long RESPONSE_DEADLINE_NANOS = Duration.ofSeconds(15).toNanos();
+    /** The CDE metadata of a federation is far below this; it is a runaway-answer cap, not a limit. */
+    private static final int MAX_RESPONSE_CHARS = 5_000_000;
     /** Failed refreshes are shared for a short cooldown: queued callers fail fast instead of retrying one by one. */
     private static final long RETRY_COOLDOWN_NANOS = Duration.ofSeconds(5).toNanos();
 
@@ -77,7 +83,8 @@ public class DatasetLabelService {
             }
             DatasetLabels fetched = parse(body);
             cached = fetched;
-            cachedAtNanos = now;
+            // The TTL starts when the catalog is in hand, not when the refresh began.
+            cachedAtNanos = System.nanoTime();
             hasCache = true;
             hasFailed = false;
             return fetched;
@@ -95,15 +102,22 @@ public class DatasetLabelService {
                 (HttpURLConnection) new URL(cdesMetadataUrl).openConnection();
         connection.setConnectTimeout(CONNECT_TIMEOUT_MILLIS);
         connection.setReadTimeout(READ_TIMEOUT_MILLIS);
+        // A redirect chain would multiply the connect/read timeouts — and the lock hold — per hop.
+        connection.setInstanceFollowRedirects(false);
+        // The deadline covers the whole response, headers included: it is checked once the status
+        // line and headers have arrived and again per body chunk.
+        long startedAt = System.nanoTime();
         try {
             int status = connection.getResponseCode();
+            if (System.nanoTime() - startedAt > RESPONSE_DEADLINE_NANOS) {
+                throw new IOException("The dataset-label fetch exceeded its whole-response deadline.");
+            }
             if (status != 200) {
                 // An error answer is not metadata: fail without caching so the next request retries.
                 throw new IOException("Exaflow answered " + status + " for the dataset labels.");
             }
             StringBuilder response = new StringBuilder();
             char[] chunk = new char[8192];
-            long startedAt = System.nanoTime();
             try (BufferedReader in = new BufferedReader(
                     new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
                 int read;
@@ -112,6 +126,9 @@ public class DatasetLabelService {
                 while ((read = in.read(chunk)) != -1) {
                     if (System.nanoTime() - startedAt > RESPONSE_DEADLINE_NANOS) {
                         throw new IOException("The dataset-label fetch exceeded its whole-response deadline.");
+                    }
+                    if (response.length() + read > MAX_RESPONSE_CHARS) {
+                        throw new IOException("The dataset-label response exceeded its size cap.");
                     }
                     response.append(chunk, 0, read);
                 }

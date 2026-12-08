@@ -158,6 +158,9 @@ class BackendPersistenceIT {
         // Non-ASCII references are denied deterministically, whatever the database collation.
         assertThat(scopedReadable("{\"inputdata\":{\"data_model\":\"dm:1\",\"datasets\":[\"ÉDSD\"]}}",
                 "{\"dm:1\":[\"édsd\"]}")).isFalse();
+        // An integer JSON dataset code arrives as its text form from jsonb_array_elements_text.
+        assertThat(scopedReadable("{\"inputdata\":{\"data_model\":\"dm:1\",\"datasets\":[12]}}",
+                "{\"dm:1\":[\"12\"]}")).isTrue();
         // Fail closed: no data model, a flat V6 grant list, an unknown model, malformed JSON.
         assertThat(scopedReadable("{\"inputdata\":{\"datasets\":[\"12\"]}}", "{\"dm\":[\"12\"]}")).isFalse();
         assertThat(scopedReadable(request, "[\"12\",\"13\"]")).isFalse();
