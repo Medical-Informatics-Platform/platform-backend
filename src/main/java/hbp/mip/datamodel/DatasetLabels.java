@@ -65,20 +65,18 @@ public record DatasetLabels(Map<String, Map<String, String>> labelsByCodeByDataM
     }
 
     /**
-     * The usable labels of a data model, resolved the same way as {@link #labelsFor}: what a grant can
-     * name, and what role-collision detection compares a label against.
+     * Every usable dataset label of the catalog, across all data models: dataset roles name labels
+     * federation-wide, so role-collision detection compares a label against all of them, not just
+     * the ones of a single data model.
      */
-    public Set<String> labels(String dataModel) {
-        Map<String, String> labelsByCode = labelsByCodeOf(dataModel);
-        if (labelsByCode == null) {
-            return Set.of();
-        }
+    public Set<String> allLabels() {
         Set<String> labels = new HashSet<>();
-        labelsByCode.values().forEach(label -> {
-            if (label != null && !label.isBlank()) {
-                labels.add(label);
-            }
-        });
+        labelsByCodeByDataModel.values().forEach(labelsByCode ->
+                labelsByCode.values().forEach(label -> {
+                    if (label != null && !label.isBlank()) {
+                        labels.add(label);
+                    }
+                }));
         return Collections.unmodifiableSet(labels);
     }
 

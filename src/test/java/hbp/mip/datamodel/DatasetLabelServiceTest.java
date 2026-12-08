@@ -187,22 +187,26 @@ class DatasetLabelServiceTest {
 
     @Test
     void anOversizedAnswerIsRefused() throws Exception {
+        // Valid JSON above the cap: without the cap it would parse into an empty catalog, so the
+        // fetch-level size error is asserted directly.
         HttpServer server = startServer(exchange -> {
             exchange.sendResponseHeaders(200, 0);
             try (OutputStream out = exchange.getResponseBody()) {
+                out.write("{\"padding\":\"".getBytes(StandardCharsets.UTF_8));
                 byte[] chunk = new byte[8192];
                 java.util.Arrays.fill(chunk, (byte) 'x');
                 for (int written = 0; written < 5_000_100; written += chunk.length) {
                     out.write(chunk);
                 }
+                out.write("\"}".getBytes(StandardCharsets.UTF_8));
             }
         });
         try {
             DatasetLabelService service = new DatasetLabelService(url(server), Duration.ofHours(1));
 
-            // Above the size cap the answer is refused instead of eating the heap under the lock.
-            assertThatThrownBy(() -> service.get(new hbp.mip.utils.Logger("user", "test")))
-                    .isInstanceOf(hbp.mip.utils.Exceptions.InternalServerError.class);
+            assertThatThrownBy(service::fetchBody)
+                    .isInstanceOf(java.io.IOException.class)
+                    .hasMessageContaining("size cap");
         } finally {
             server.stop(0);
         }

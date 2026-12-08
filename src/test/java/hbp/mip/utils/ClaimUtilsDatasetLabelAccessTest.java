@@ -307,6 +307,42 @@ class ClaimUtilsDatasetLabelAccessTest {
         });
     }
 
+    @Test
+    void collidingLabelsAcrossDataModelsGrantNoRole() {
+        DatasetLabels labels = new DatasetLabels(Map.of(
+                "dm:1", Map.of("1", "Site+A"),
+                "dm:2", Map.of("2", "Site A")));
+
+        // Roles are federation-wide: a fold collision in another data model denies this one too.
+        Authentication user = withRoles("research_dataset_sitea");
+        assertThat(claimUtils.hasAccessRightsOnDatasets(user, "dm:1", List.of("1"), () -> labels, logger)).isFalse();
+        assertThat(claimUtils.hasAccessRightsOnDatasets(user, "dm:2", List.of("2"), () -> labels, logger)).isFalse();
+    }
+
+    @Test
+    void datasetCdeEnumerationsInsideGroupsAreFilteredToo() {
+        DataModelDTO model = new DataModelDTO("dementia", "0.1", "Dementia", false, List.of(),
+                List.of(new DataModelDTO.DataModelGroupDTO("g1", "Group",
+                        List.of(cde("dataset", "Dataset", "nominal",
+                                List.of(new DataModelDTO.EnumerationDTO("12", "EDSD"),
+                                        new DataModelDTO.EnumerationDTO("13", "Adni Study")))),
+                        List.of())),
+                List.of(new DataModelDTO.EnumerationDTO("12", "EDSD"),
+                        new DataModelDTO.EnumerationDTO("13", "Adni Study")),
+                Map.of("12", List.of("age")));
+
+        List<DataModelDTO> filtered = claimUtils.getAuthorizedDataModels(logger,
+                withRoles("research_dataset_edsd"), List.of(model));
+
+        assertThat(filtered).singleElement().satisfies(m -> {
+            assertThat(m.datasets()).extracting(DataModelDTO.EnumerationDTO::code).containsExactly("12");
+            assertThat(m.groups()).singleElement().satisfies(g ->
+                    assertThat(g.variables()).singleElement().satisfies(censored ->
+                            assertThat(censored.getEnumerations())
+                                    .extracting(DataModelDTO.EnumerationDTO::code).containsExactly("12")));
+        });
+    }
+
     private static DataModelDTO.CommonDataElementDTO cde(String code, String label, String type,
             List<DataModelDTO.EnumerationDTO> enumerations) {
         DataModelDTO.CommonDataElementDTO cde = new DataModelDTO.CommonDataElementDTO();

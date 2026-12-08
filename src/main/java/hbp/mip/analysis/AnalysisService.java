@@ -198,13 +198,16 @@ public class AnalysisService {
         AnalysisExecutionService.requireRunnable(analysisExecutionDTO.analysisRequest(), logger);
         analysisRequestParametersLogging(analysisExecutionDTO, logger);
 
-        // Exaflow names datasets by label while the UI and stored requests name them by (numeric) code:
-        // resolve every reference once against the catalog that authorizes them, then submit the label
-        // copy. Unknown or ambiguous references are refused before anything else runs.
+        // Exaflow names datasets by label while the UI and stored requests name them by (numeric) code.
+        // Authorize the references first against one catalog snapshot, so an inaccessible reference is
+        // refused uniformly whether it is unknown or merely forbidden; then translate the references to
+        // the labels Exaflow executes and submit that copy. References reaching the translation are
+        // resolvable for the authorized user; the all-datasets role skips authorization, so its unknown
+        // or ambiguous references are refused there as bad requests.
         DatasetLabels labels = datasetLabelService.get(logger);
+        validateDatasetAccess(authentication, analysisExecutionDTO.analysisRequest(), labels, logger);
         AnalysisRequestDTO exaflowRequest =
                 withExaflowDatasetLabels(analysisExecutionDTO.analysisRequest(), labels, logger);
-        validateDatasetAccess(authentication, analysisExecutionDTO.analysisRequest(), labels, logger);
 
         UUID uuid = UUID.randomUUID();
         AnalysisExecutionService.AnalysisResultDTO analysisResult = preview

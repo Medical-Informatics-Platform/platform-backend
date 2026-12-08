@@ -9,6 +9,7 @@ import hbp.mip.user.UserDTO;
 import hbp.mip.utils.ClaimUtils;
 import hbp.mip.utils.Exceptions.BadRequestException;
 import hbp.mip.utils.Exceptions.InternalServerError;
+import hbp.mip.utils.Exceptions.UnauthorizedException;
 import hbp.mip.utils.Logger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,7 +17,9 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.security.core.Authentication;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Duration;
 import java.util.List;
@@ -32,9 +35,11 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * Exaflow executes datasets by label while requests name them by (numeric) code: the run/preview path
- * resolves every reference once, submits the label copy, and keeps the original references for
- * storage and display. Unknown or ambiguous references are refused before anything is submitted.
+ * Exaflow executes datasets by label while requests name them by (numeric) code: authorization runs
+ * first against one catalog snapshot (an inaccessible reference is refused uniformly, unknown or
+ * forbidden alike), then the run/preview path submits the label copy and keeps the original
+ * references for storage and display. The all-datasets role skips authorization, so its unknown or
+ * ambiguous references are refused by the translation as bad requests.
  */
 @ExtendWith(MockitoExtension.class)
 class AnalysisServiceExaflowLabelTranslationTest {
@@ -45,9 +50,6 @@ class AnalysisServiceExaflowLabelTranslationTest {
 
     @Mock
     private ActiveUserService activeUserService;
-
-    @Mock
-    private ClaimUtils claimUtils;
 
     @Mock
     private AnalysisRepository analysisRepository;
@@ -61,15 +63,17 @@ class AnalysisServiceExaflowLabelTranslationTest {
     @Mock
     private DatasetLabelService datasetLabelService;
 
-    @Mock
-    private Authentication authentication;
-
     private final Logger logger = new Logger("user", "test");
 
+    private ClaimUtils claimUtils;
     private AnalysisService analysisService;
 
     @BeforeEach
     void setUp() {
+        claimUtils = new ClaimUtils();
+        ReflectionTestUtils.setField(claimUtils, "allDatasetsAllowedClaim", "research_dataset_all");
+        ReflectionTestUtils.setField(claimUtils, "allAnalysesAllowedClaim", "research_experiment_all");
+        ReflectionTestUtils.setField(claimUtils, "datasetClaimPrefix", "research_dataset_");
         // Lenient: the ambiguous and outage tests re-stub this to exercise their own paths.
         lenient().when(datasetLabelService.get(any())).thenReturn(LABELS);
         analysisService = new AnalysisService(activeUserService, claimUtils, analysisRepository,
@@ -83,7 +87,7 @@ class AnalysisServiceExaflowLabelTranslationTest {
         when(analysisExecutionService.runAnalysis(any(UUID.class), any(AnalysisRequestDTO.class), any(Logger.class)))
                 .thenReturn(new AnalysisExecutionService.AnalysisResultDTO(200, Map.of("ok", true)));
 
-        var response = analysisService.runAnalysis(authentication, USER, execution, logger);
+        var response = analysisService.runAnalysis(user("research_dataset_all"), USER, execution, logger);
 
         ArgumentCaptor<AnalysisRequestDTO> submitted = ArgumentCaptor.forClass(AnalysisRequestDTO.class);
         verify(analysisExecutionService).runAnalysis(any(UUID.class), submitted.capture(), any(Logger.class));
@@ -108,7 +112,7 @@ class AnalysisServiceExaflowLabelTranslationTest {
         when(analysisExecutionService.previewAnalysis(any(UUID.class), any(AnalysisRequestDTO.class), any(Logger.class)))
                 .thenReturn(new AnalysisExecutionService.AnalysisResultDTO(200, Map.of("ok", true)));
 
-        analysisService.previewAnalysis(authentication, execution, logger);
+        analysisService.previewAnalysis(user("research_dataset_all"), execution, logger);
 
         ArgumentCaptor<AnalysisRequestDTO> submitted = ArgumentCaptor.forClass(AnalysisRequestDTO.class);
         verify(analysisExecutionService).previewAnalysis(any(UUID.class), submitted.capture(), any(Logger.class));
@@ -117,15 +121,24 @@ class AnalysisServiceExaflowLabelTranslationTest {
     }
 
     @Test
-    void unknownDatasetReferenceIsRefusedBeforeSubmitting() {
-        var execution = sampleExecution();
-        AnalysisRequestDTO withUnknown = new AnalysisRequestDTO(execution.analysisRequest().request_id(),
-                new AnalysisRequestDTO.AnalysisInputDataDTO("dm:1", List.of("99"), List.of("13"), null,
-                        List.of("age")),
-                execution.analysisRequest().preprocessing(), execution.analysisRequest().algorithm());
+    void scopedUsersGetOneUniformDenialForUnknownAndForbiddenReferences() {
+        // Unknown reference and known-but-forbidden reference answer alike: no dataset-existence
+        // oracle for scoped users.
+        assertThatThrownBy(() -> analysisService.runAnalysis(user("research_dataset_other"), USER,
+                sampleExecutionWithDatasets(List.of("99")), logger))
+                .isInstanceOf(UnauthorizedException.class);
+        assertThatThrownBy(() -> analysisService.runAnalysis(user("research_dataset_other"), USER,
+                sampleExecutionWithDatasets(List.of("12")), logger))
+                .isInstanceOf(UnauthorizedException.class);
+        verifyNoInteractions(analysisExecutionService);
+    }
 
-        assertThatThrownBy(() -> analysisService.runAnalysis(authentication, USER,
-                new AnalysisExecutionDTO("test analysis", withUnknown), logger))
+    @Test
+    void wildcardUserUnknownReferenceIsRefusedAsBadRequest() {
+        // The all-datasets role skips authorization, so the translation refuses the reference:
+        // nothing leaks, because this role sees the whole catalog anyway.
+        assertThatThrownBy(() -> analysisService.runAnalysis(user("research_dataset_all"), USER,
+                sampleExecutionWithDatasets(List.of("99")), logger))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("99");
         verifyNoInteractions(analysisExecutionService);
@@ -140,7 +153,7 @@ class AnalysisServiceExaflowLabelTranslationTest {
                 null,
                 new AnalysisRequestDTO.AnalysisAlgorithmDTO("histogram", null, List.of("age"), Map.of()));
 
-        assertThatThrownBy(() -> analysisService.runAnalysis(authentication, USER,
+        assertThatThrownBy(() -> analysisService.runAnalysis(user("research_dataset_all"), USER,
                 new AnalysisExecutionDTO("test analysis", ambiguous), logger))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("a");
@@ -151,26 +164,26 @@ class AnalysisServiceExaflowLabelTranslationTest {
     void labelOutageFailsTheRunInsteadOfSubmittingUntranslated() {
         when(datasetLabelService.get(any())).thenThrow(new InternalServerError("Could not fetch the dataset labels."));
 
-        assertThatThrownBy(() -> analysisService.previewAnalysis(authentication, sampleExecution(), logger))
+        assertThatThrownBy(() -> analysisService.previewAnalysis(user("research_dataset_all"),
+                sampleExecution(), logger))
                 .isInstanceOf(InternalServerError.class);
         verifyNoInteractions(analysisExecutionService);
     }
 
-    private AnalysisExecutionDTO sampleExecution() {
+    private static Authentication user(String... authorities) {
+        return new TestingAuthenticationToken("user", "n/a", authorities);
+    }
+
+    private AnalysisExecutionDTO sampleExecutionWithDatasets(List<String> datasets) {
         var analysisRequest = new AnalysisRequestDTO(
                 null,
-                new AnalysisRequestDTO.AnalysisInputDataDTO(
-                        "dm:1",
-                        List.of("12"),
-                        List.of("13"),
-                        null,
-                        List.of("age")),
+                new AnalysisRequestDTO.AnalysisInputDataDTO("dm:1", datasets, List.of("13"), null, List.of("age")),
                 null,
-                new AnalysisRequestDTO.AnalysisAlgorithmDTO(
-                        "histogram",
-                        null,
-                        List.of("age"),
-                        Map.of()));
+                new AnalysisRequestDTO.AnalysisAlgorithmDTO("histogram", null, List.of("age"), Map.of()));
         return new AnalysisExecutionDTO("test analysis", analysisRequest);
+    }
+
+    private AnalysisExecutionDTO sampleExecution() {
+        return sampleExecutionWithDatasets(List.of("12"));
     }
 }

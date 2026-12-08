@@ -69,9 +69,9 @@ public class ClaimUtils {
             logger.warn("Dataset " + dataset + " is not known in data model " + dataModel + ": access denied.");
             return false;
         }
-        Set<String> siblingLabels = labels.labels(dataModel);
+        Set<String> allLabels = labels.allLabels();
         return datasetLabels.stream()
-                .allMatch(label -> isGrantableLabel(label, siblingLabels, logger)
+                .allMatch(label -> isGrantableLabel(label, allLabels, logger)
                         && hasRoleAccess(authorities, getDatasetClaim(label), logger));
     }
 
@@ -79,11 +79,12 @@ public class ClaimUtils {
      * A dataset label can only grant a role when that role is unambiguous. The normalization that keeps
      * Keycloak roles comparable (whitespace, '+', '[', ']' removed — kept for backward compatibility)
      * can fold distinct labels together, so a label is denied when its normalized form is empty, when
-     * prefix+label impersonates the all-datasets claim (a label of "all" would), or when a sibling
-     * dataset label folds to the same role ("Site+A" and "Site A" would). Denying the fold beats
-     * granting two datasets with one role.
+     * prefix+label impersonates the all-datasets claim (a label of "all" would), or when ANY OTHER
+     * dataset label of the federation folds to the same role ("Site+A" and "Site A" would — roles are
+     * federation-wide, so the comparison spans every data model). Denying the fold beats granting two
+     * datasets with one role.
      */
-    private boolean isGrantableLabel(String label, Collection<String> siblingLabels, Logger logger) {
+    private boolean isGrantableLabel(String label, Collection<String> otherLabels, Logger logger) {
         if (label == null || normalizeRole(label).isEmpty()) {
             logger.warn("Dataset label " + label + " grants no role: access denied.");
             return false;
@@ -93,8 +94,8 @@ public class ClaimUtils {
             logger.warn("Dataset label " + label + " impersonates the all-datasets role: access denied.");
             return false;
         }
-        for (String sibling : siblingLabels) {
-            if (!sibling.equals(label) && normalizedRole.equals(normalizeRole(getDatasetClaim(sibling)))) {
+        for (String other : otherLabels) {
+            if (!other.equals(label) && normalizedRole.equals(normalizeRole(getDatasetClaim(other)))) {
                 logger.warn("Dataset label " + label
                         + " collides with another dataset after normalization: access denied.");
                 return false;
@@ -182,6 +183,15 @@ public class ClaimUtils {
             return allDataModels;
         }
 
+        // Dataset roles are federation-wide: collision detection compares a label against every
+        // dataset label of every model, not just the one being filtered.
+        Set<String> allDatasetLabels = allDataModels.stream()
+                .filter(model -> model.datasets() != null)
+                .flatMap(model -> model.datasets().stream())
+                .map(DataModelDTO.EnumerationDTO::label)
+                .filter(label -> label != null && !label.isBlank())
+                .collect(Collectors.toSet());
+
         List<DataModelDTO> userDataModels = new ArrayList<>();
         for (DataModelDTO curDataModel : allDataModels) {
             List<DataModelDTO.EnumerationDTO> dataModelDatasets = curDataModel.datasets();
@@ -192,14 +202,10 @@ public class ClaimUtils {
             List<DataModelDTO.EnumerationDTO> userDataModelDatasets = new ArrayList<>();
             Map<String, List<String>> filteredDatasetVariables = new HashMap<>();
             Map<String, List<String>> originalDatasetVariables = curDataModel.datasetsVariables();
-            Set<String> siblingLabels = dataModelDatasets.stream()
-                    .map(DataModelDTO.EnumerationDTO::label)
-                    .filter(label -> label != null && !label.isBlank())
-                    .collect(Collectors.toSet());
 
             for (DataModelDTO.EnumerationDTO dataset : dataModelDatasets) {
                 // The role names the dataset label; a label that grants no unambiguous role cannot be granted.
-                if (!isGrantableLabel(dataset.label(), siblingLabels, logger)
+                if (!isGrantableLabel(dataset.label(), allDatasetLabels, logger)
                         || !hasRoleAccess(authorities, getDatasetClaim(dataset.label()), logger)) {
                     continue;
                 }
@@ -220,19 +226,16 @@ public class ClaimUtils {
             Map<String, List<String>> userDatasetsVariables = filteredDatasetVariables.isEmpty()
                     ? Collections.emptyMap()
                     : Collections.unmodifiableMap(filteredDatasetVariables);
-            // The dataset CDE enumerates every dataset of the model; a restricted user must only see
-            // the datasets they may use, so its enumerations are filtered like the datasets list.
+            // The dataset CDE enumerates every dataset of the federation; a restricted user must only
+            // see the datasets they may use, at any nesting level.
             Set<String> authorizedCodes = userDataModelDatasets.stream()
                     .map(DataModelDTO.EnumerationDTO::code)
                     .filter(code -> code != null)
                     .collect(Collectors.toSet());
-            List<DataModelDTO.CommonDataElementDTO> authorizedVariables = curDataModel.variables() == null
-                    ? null
-                    : curDataModel.variables().stream()
-                            .map(variable -> "dataset".equals(variable.getCode())
-                                    ? withAuthorizedEnumerations(variable, authorizedCodes)
-                                    : variable)
-                            .toList();
+            List<DataModelDTO.CommonDataElementDTO> authorizedVariables =
+                    withAuthorizedVariables(curDataModel.variables(), authorizedCodes);
+            List<DataModelDTO.DataModelGroupDTO> authorizedGroups =
+                    withAuthorizedGroups(curDataModel.groups(), authorizedCodes);
 
             DataModelDTO userDataModel = new DataModelDTO(
                     curDataModel.code(),
@@ -240,13 +243,41 @@ public class ClaimUtils {
                     curDataModel.label(),
                     curDataModel.longitudinal(),
                     authorizedVariables,
-                    curDataModel.groups(),
+                    authorizedGroups,
                     safeDatasets,
                     userDatasetsVariables
             );
             userDataModels.add(userDataModel);
         }
         return userDataModels;
+    }
+
+    /** The variables with the dataset CDE's enumerations restricted, at the root level. */
+    private static List<DataModelDTO.CommonDataElementDTO> withAuthorizedVariables(
+            List<DataModelDTO.CommonDataElementDTO> variables, Set<String> authorizedCodes) {
+        if (variables == null) {
+            return null;
+        }
+        return variables.stream()
+                .map(variable -> "dataset".equals(variable.getCode())
+                        ? withAuthorizedEnumerations(variable, authorizedCodes)
+                        : variable)
+                .toList();
+    }
+
+    /** The groups with their variables and nested groups filtered like the root level. */
+    private static List<DataModelDTO.DataModelGroupDTO> withAuthorizedGroups(
+            List<DataModelDTO.DataModelGroupDTO> groups, Set<String> authorizedCodes) {
+        if (groups == null) {
+            return null;
+        }
+        return groups.stream()
+                .map(group -> new DataModelDTO.DataModelGroupDTO(
+                        group.code(),
+                        group.label(),
+                        withAuthorizedVariables(group.variables(), authorizedCodes),
+                        withAuthorizedGroups(group.groups(), authorizedCodes)))
+                .toList();
     }
 
     /** A copy of a CDE whose enumerations are restricted to the dataset codes the user may use. */
