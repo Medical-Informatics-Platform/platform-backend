@@ -1,16 +1,10 @@
 # Repository Context
 
-This directory contains durable context for humans and AI coding agents working in this repository.
+Human-oriented operational and testing guides retained alongside the agent wiki.
 
 ## Files
-- `architecture.md`: system design and boundaries
-- `module-index.md`: directory/module ownership
-- `commands.md`: install, run, build, test, lint, typecheck
-- `testing.md`: testing strategy and validation matrix
-- `conventions.md`: coding patterns and repo norms
-- `risk-register.md`: fragile, security-sensitive, or high-review areas
-- `code-review-checklist.md`: review checklist
-- `ai-task-templates.md`: reusable prompts for agents
+- [testing.md](testing.md): Maven test commands, disposable PostgreSQL integration setup, and RabbitMQ opt-in tests.
+- [session-management.md](session-management.md): ASVS V7.1 timeouts, logout behavior, operator setup, and DPoP rollout cautions.
+- [../llm-wiki/README.md](../llm-wiki/README.md): Conditional task router for AI coding agents and deep behavioral contracts (`auth`, `analyses`, `exaflow`, `ops`).
 
-## How to use this context
-Start with `AGENTS.md`, then read the files here that match the task. For code changes, check `architecture.md`, `module-index.md`, `commands.md`, `testing.md`, and `risk-register.md` before editing.
+Start with [../../AGENTS.md](../../AGENTS.md) for universal repository rules and layering conventions.
