@@ -4,7 +4,7 @@
 # Backend for the MIP platform
 
 ## DEV Deployment
-To run the backend using an IDE for development, such as IntelliJ, you need a running instance of PostgreSQL.
+To run the backend locally for development, start PostgreSQL and run `mvn spring-boot:run` (optional dependency prefetch: `mvn dependency:go-offline`).
 
 ## Deployment (using a Docker image)
 Build the image: `docker build -t hbpmip/platform-backend:testing .`
@@ -12,22 +12,22 @@ Build the image: `docker build -t hbpmip/platform-backend:testing .`
 To use this image, you need a running instance of PostgreSQL and to configure the software using the following environment variables.
 
 #### LOG LEVELS ###
-* LOG_LEVEL: log level for the developer added logs. Default is "ERROR".
-* LOG_LEVEL_FRAMEWORK: log level for all the framework logs. Default is "ERROR".
+* LOG_LEVEL: log level for `hbp.mip` logs. Default is `"INFO"`.
+* LOG_LEVEL_FRAMEWORK: log level for framework/root logs (`src/main/resources/log4j2.yml`). Default is `"INFO"`. Note: `Dockerfile` sets `FRAMEWORK_LOG_LEVEL`, which `log4j2.yml` does not read.
 
 #### AUTHENTICATION ###
-* AUTHENTICATION: true for production, false for development.
+* AUTHENTICATION: `1` (default) / `true` for production; `0` for local development without Keycloak (registers the dummy client bean); `false` disables the security branch without triggering that dummy bean.
 * `authentication.all_analyses_allowed_claim`: defaults to the existing external authority `research_experiment_all`. Preserve that authority and existing grants.
 
 #### DATABASE CONFIGURATION ###
-* PLATFORM_DB_URL: JDBC URL to connect to the platform database, default value is "jdbc:postgresql://127.0.0.1:5432/platform".
-* PLATFORM_DB_SCHEMA: Database schema, default value is "public".
-* PLATFORM_DB_USER: User to use when connecting to the platform database, default value is "postgres".
-* PLATFORM_DB_PASSWORD: Password to use when connecting to the platform database.
+* PLATFORM_DB_URL: JDBC URL to connect to the platform database; default is `"jdbc:postgresql://127.0.0.1:5433/portal"`.
+* PLATFORM_DB_USER: Database user; default is `"portal"`.
+* PLATFORM_DB_PASSWORD: Database password; default lives in `src/main/resources/application.yml` (override outside local development).
+* Note: `PLATFORM_DB_SCHEMA` is not wired in `src/main/resources/application.yml`.
 
 #### EXTERNAL SERVICES ###
-* EXAFLOW_URL: URL to Exaflow server. Default is "http://localhost:5000". Specifications, data models, and metadata use this HTTP URL.
-* RABBITMQ_URL: AMQP URI (`amqp[s]://user:pass@host:port/vhost`) for the analysis broker. Default is "amqp://127.0.0.1:5672". Analysis execution is submitted over RabbitMQ and requires an Exaflow build that includes madgik/exaflow#673 and madgik/exaflow#681 with its RabbitMQ consumer enabled.
+* EXAFLOW_URL: URL to Exaflow server. Default is `"http://127.0.0.1:5000"`. Specifications, data models, and metadata use this HTTP URL.
+* RABBITMQ_URL: AMQP URI (`amqp[s]://user:pass@host:port/vhost`) for the analysis broker. Default is "amqp://127.0.0.1:5672". Analysis execution is submitted over RabbitMQ and requires an Exaflow build that includes madgik/exaflow#673, madgik/exaflow#681, and madgik/exaflow#687 with its RabbitMQ consumer enabled.
 * EXAFLOW_RABBITMQ_REQUEST_QUEUE: Exaflow-owned analysis request queue. Default is "exaflow.analysis.requests".
 * EXAFLOW_RABBITMQ_REPLY_QUEUE: Durable reply queue this backend declares. Default is "platform-backend.analysis.replies". One name per deployment; a single replica is assumed.
 * EXAFLOW_RABBITMQ_REPLY_TIMEOUT: How long to wait for a correlated reply, as an ISO-8601 duration. Default is "PT1H".
@@ -46,7 +46,7 @@ Transient preview requests (`POST /analyses/preview`) check `consumer_count == 0
 #### ANALYSES ###
 * ANALYSIS_RUN_DRAFT_TTL: How long an unsaved studio run can still be saved without re-running it, as an ISO-8601 duration. Default is "PT24H".
 
-The backend uses Analysis, Study, and Analysis Group terminology. See the [module index](docs/context/module-index.md) for API and persistence details. Run `mvn test`, `mvn -Ppostgres-integration verify` against a disposable PostgreSQL database, and `mvn clean package`; connection settings are in [the testing guide](docs/context/testing.md).
+The backend uses Analysis, Study, and Analysis Group terminology. See the [backend LLM wiki](docs/llm-wiki/README.md) for agent contracts and [context guides](docs/context/README.md) for session management and testing. Run `mvn test`, `mvn -Ppostgres-integration verify` against a disposable PostgreSQL database, and `mvn clean package`; connection settings are in [the testing guide](docs/context/testing.md).
 
 #### KEYCLOAK ###
 * KEYCLOAK_AUTH_URL: Keycloak authentication URL.

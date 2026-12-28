@@ -34,8 +34,8 @@ These are also the profile defaults. The test user needs permission to create/dr
 - Dataset-authorization parity between the old V5 and new V6 SQL functions across selected/validation datasets, missing or malformed input, and mixed case.
 - Saving migrated active runs without execution, repeated saves, expiry and owner checks, query filtering before totals, unchanged external claims, and Study/group/deletion operations.
 
-The `backend-tests.yml` workflow runs `clean verify` with this profile, Java 21, a PostgreSQL service, and RabbitMQ 4.4.1 on pull requests and master pushes. Broker tests run when `RABBITMQ_TEST_URL` is set (`amqp://guest:guest@rabbitmq:5672` in that workflow).
+The `backend-tests.yml` workflow runs `clean verify` with this profile, Java 21, `postgres:14`, and `rabbitmq:4.4.1` on pull requests, master pushes, and manual dispatch. Broker tests in `ExaflowAmqpClientBrokerTest` run only when `RABBITMQ_TEST_URL` is set (CI fixture in `.github/workflows/backend-tests.yml`). Its URI-alignment test derives `RABBITMQ_URL` from `RABBITMQ_TEST_URL` and deliberately supplies a conflicting `spring.rabbitmq.addresses` override; the resulting client must connect with username `guest`.
 
 ## Review expectations
 
-Keep focused HTTP tests for changes to routes, field names, totals, and status codes. Keep service authorization and raw-result tests. Migrations must be new files; do not rename or edit shipped migrations. Review the rename migration and claim handling together with the backend/UI deployment changes.
+Keep focused HTTP tests for changes to routes, field names, totals, and status codes. Keep service authorization and raw-result tests. Migrations must be new files; do not rename or edit shipped migrations. Review rename migrations and claim handling with backend/UI deployments, and explain any skipped validation.
