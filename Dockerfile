@@ -39,15 +39,19 @@ ENV FRAMEWORK_LOG_LEVEL="INFO"
 
 WORKDIR /opt
 
-# Pin Alpine 3.24 versions. openssl 3.5.9-r1 fixes CVE-2026-107496,
-# CVE-2026-88822, CVE-2026-88823, CVE-2026-95691 and CVE-2026-95692 (the base
-# image still ships the vulnerable 3.5.9-r0). zlib 1.4-r0 fixes
-# CVE-2026-4738 (the base image still ships 1.3.2-r1).
+# Minimum Alpine 3.24 versions. Alpine removes a package version once a newer one
+# is out, so an exact pin (=) breaks the build. The base image still ships older,
+# vulnerable versions:
+# - busybox 1.37.0-r35 fixes CVE-2026-124747, CVE-2026-140044 and CVE-2026-38754.
+# - openssl 3.5.9-r1 fixes CVE-2026-107496, CVE-2026-88822, CVE-2026-88823,
+#   CVE-2026-95691 and CVE-2026-95692.
+# - zlib 1.4-r0 fixes CVE-2026-4738.
 RUN apk add --no-cache \
-    libcrypto3=3.5.9-r1 \
-    libssl3=3.5.9-r1 \
-    curl=8.23.0-r0 \
-    zlib=1.4-r0
+    "busybox>=1.37.0-r35" \
+    "libcrypto3>=3.5.9-r1" \
+    "libssl3>=3.5.9-r1" \
+    "curl>=8.23.0-r0" \
+    "zlib>=1.4-r0"
 
 #######################################################
 # Prepare the spring boot application files
